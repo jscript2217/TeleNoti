@@ -11,7 +11,9 @@ data class ReplyTarget(
     val notificationKey: String,
     val actionIntent: PendingIntent? = null,
     val remoteInputs: Array<RemoteInput> = emptyArray(),
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val originalText: String = "",
+    val rawNotificationText: String = ""
 )
 
 class ReplyActionRegistry(private val maxEntries: Int = 100) {
@@ -69,6 +71,29 @@ class ReplyActionRegistry(private val maxEntries: Int = 100) {
         }
     }
 
+    fun refreshActionForNotificationKey(
+        notificationKey: String,
+        actionIntent: PendingIntent?,
+        remoteInputs: Array<RemoteInput>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val cleanKey = notificationKey.trim()
+        if (cleanKey.isEmpty()) return
+
+        synchronized(lock) {
+            val matchingLatest = latestByNotificationKey.entries
+                .filter { it.value.notificationKey == cleanKey }
+                .map { it.key to it.value }
+            for ((scopedKey, existing) in matchingLatest) {
+                latestByNotificationKey[scopedKey] = existing.copy(
+                    actionIntent = actionIntent,
+                    remoteInputs = remoteInputs,
+                    createdAtMillis = maxOf(existing.createdAtMillis, nowMillis)
+                )
+            }
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
             mappings.clear()
@@ -90,6 +115,20 @@ object ReplyActionStore {
 
     fun findTarget(telegramChatId: String, replyToMessageId: Long): ReplyTarget? {
         return registry.findTarget(telegramChatId, replyToMessageId)
+    }
+
+    fun refreshActionForNotificationKey(
+        notificationKey: String,
+        actionIntent: PendingIntent?,
+        remoteInputs: Array<RemoteInput>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        registry.refreshActionForNotificationKey(
+            notificationKey = notificationKey,
+            actionIntent = actionIntent,
+            remoteInputs = remoteInputs,
+            nowMillis = nowMillis
+        )
     }
 
     fun registry(): ReplyActionRegistry = registry

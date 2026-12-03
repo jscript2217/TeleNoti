@@ -3,6 +3,7 @@ package com.example.telegramalramrelay
 import com.example.telegramalramrelay.data.DeliveryStatus
 import com.example.telegramalramrelay.data.NotificationLogItem
 import com.example.telegramalramrelay.domain.ReplyActionRegistry
+import com.example.telegramalramrelay.domain.ReplyEchoSuppressorTracker
 import com.example.telegramalramrelay.domain.ReplyRouteAction
 import com.example.telegramalramrelay.domain.ReplyTarget
 import com.example.telegramalramrelay.domain.TelegramReplyRouter
@@ -189,5 +190,207 @@ class TelegramReplyTest {
             """[{"emoji":"🔔","app":"문자","message":"hi","time":"12:00","package":"com.android.mms"}]"""
         )
         assertFalse(legacy[0].canReply)
+    }
+
+    @Test
+    fun replyEchoSuppressor_suppressesRepostedOriginalAndSelfReplyWithinWindow() {
+        val tracker = ReplyEchoSuppressorTracker(windowMs = 15_000L)
+        val pkg = "com.samsung.android.messaging"
+        val key = "0|$pkg|101|null|1000"
+        val sender = "유지엠씨 개발자 윤규보"
+        val original = "사내 아이피 14.52.239.34 입니다."
+        val reply = "일단 사내 ip만 제한해두면 될가요??"
+
+        tracker.recordReplySent(
+            notificationKey = key,
+            packageName = pkg,
+            senderTitle = sender,
+            originalText = original,
+            replyText = reply,
+            nowMillis = 10_000L
+        )
+
+        // 1. Re-posted original incoming message 1 second later (screenshot scenario) -> suppressed
+        assertTrue(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = original,
+                nowMillis = 11_000L
+            )
+        )
+
+        // 2. Re-posted user's own reply text (raw and prefixed) -> suppressed
+        assertTrue(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = reply,
+                nowMillis = 11_500L
+            )
+        )
+        assertTrue(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = "나: $reply",
+                nowMillis = 11_800L
+            )
+        )
+        assertTrue(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = "Me: $reply",
+                nowMillis = 11_900L
+            )
+        )
+
+        // 3. Truncated preview matching originalText -> suppressed
+        assertTrue(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = "사내 아이피 14.52.239.34...",
+                nowMillis = 12_000L
+            )
+        )
+
+        // 4. Notification key changed on re-post, but same package & senderTitle -> suppressed
+        assertTrue(
+            tracker.shouldSuppress(
+                notificationKey = "0|$pkg|202|null|1000",
+                packageName = pkg,
+                title = sender,
+                candidateText = original,
+                nowMillis = 12_500L
+            )
+        )
+    }
+
+    @Test
+    fun replyEchoSuppressor_allowsGenuineReplyOtherConversationExpiryAndCancel() {
+        val tracker = ReplyEchoSuppressorTracker(windowMs = 15_000L)
+        val pkg = "com.samsung.android.messaging"
+        val key = "0|$pkg|101|null|1000"
+        val sender = "유지엠씨 개발자 윤규보"
+        val original = "사내 아이피 14.52.239.34 입니다."
+        val reply = "일단 사내 ip만 제한해두면 될가요??"
+
+        val id = tracker.recordReplySent(
+            notificationKey = key,
+            packageName = pkg,
+            senderTitle = sender,
+            originalText = original,
+            rawNotificationText = "사내 아이피 14.52.239.34...",
+            replyText = reply,
+            nowMillis = 10_000L
+        )
+
+        // 5. Genuine fast reply from the other person 2 seconds later -> NOT suppressed
+        assertFalse(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = "네 사내 IP만 제한해두시면 됩니다",
+                nowMillis = 12_000L
+            )
+        )
+
+        // 6. Different conversation in the same app -> NOT suppressed
+        assertFalse(
+            tracker.shouldSuppress(
+                notificationKey = "0|$pkg|999|null|1000",
+                packageName = pkg,
+                title = "다른 거래처",
+                candidateText = original,
+                nowMillis = 12_000L
+            )
+        )
+
+        // 7. Truncated rawNotificationText matches full enriched text within window -> suppressed
+        assertTrue(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = original,
+                nowMillis = 13_000L
+            )
+        )
+
+        // 8. After 15s window expires -> NOT suppressed
+        assertFalse(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = original,
+                nowMillis = 25_000L
+            )
+        )
+
+        // 9. cancelRecord after failed inline reply -> NOT suppressed even immediately
+        val failedId = tracker.recordReplySent(
+            notificationKey = key,
+            packageName = pkg,
+            senderTitle = sender,
+            originalText = original,
+            replyText = reply,
+            nowMillis = 30_000L
+        )
+        assertTrue(id > 0L && failedId > id)
+        tracker.cancelRecord(failedId)
+        assertFalse(
+            tracker.shouldSuppress(
+                notificationKey = key,
+                packageName = pkg,
+                title = sender,
+                candidateText = original,
+                nowMillis = 30_100L
+            )
+        )
+    }
+
+    @Test
+    fun replyActionRegistry_refreshActionPreservesOriginalTextAndUpdatesTimestamp() {
+        val registry = ReplyActionRegistry()
+        val notifKey = "0|com.samsung.android.messaging|77|null|100"
+        val target = ReplyTarget(
+            telegramChatId = "100",
+            packageName = "com.samsung.android.messaging",
+            appName = "메시지",
+            senderTitle = "윤규보",
+            notificationKey = notifKey,
+            createdAtMillis = 1_000L,
+            originalText = "원본 메시지 본문",
+            rawNotificationText = "원본 메시지 미리보기"
+        )
+        val secondRecipientTarget = target.copy(telegramChatId = "200")
+
+        registry.register("100", listOf(55L), target)
+        registry.register("200", listOf(56L), secondRecipientTarget)
+
+        registry.refreshActionForNotificationKey(
+            notificationKey = notifKey,
+            actionIntent = null,
+            remoteInputs = emptyArray(),
+            nowMillis = 5_500L
+        )
+
+        val updated1 = registry.findTarget("100", 55L)
+        val updated2 = registry.findTarget("200", 56L)
+        assertNotNull(updated1)
+        assertNotNull(updated2)
+        assertEquals(5_500L, updated1?.createdAtMillis)
+        assertEquals(5_500L, updated2?.createdAtMillis)
+        assertEquals("원본 메시지 본문", updated1?.originalText)
+        assertEquals("원본 메시지 미리보기", updated1?.rawNotificationText)
     }
 }

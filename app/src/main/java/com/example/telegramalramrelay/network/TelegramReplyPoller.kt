@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.telegramalramrelay.data.SettingsRepository
 import com.example.telegramalramrelay.domain.NotificationReplyExtractor
 import com.example.telegramalramrelay.domain.ReplyActionStore
+import com.example.telegramalramrelay.domain.ReplyEchoSuppressor
 import com.example.telegramalramrelay.domain.ReplyRouteAction
 import com.example.telegramalramrelay.domain.TelegramReplyRouter
 import kotlinx.coroutines.CoroutineScope
@@ -160,11 +161,22 @@ object TelegramReplyPoller {
                     ) {
                         ReplyRouteAction.Ignore -> Unit
                         is ReplyRouteAction.ExecuteReply -> {
+                            val echoRecordId = ReplyEchoSuppressor.recordReplySent(
+                                notificationKey = action.target.notificationKey,
+                                packageName = action.target.packageName,
+                                senderTitle = action.target.senderTitle,
+                                originalText = action.target.originalText,
+                                rawNotificationText = action.target.rawNotificationText,
+                                replyText = action.replyText
+                            )
                             val replyRes = NotificationReplyExtractor.sendInlineReply(
                                 context = appCtx,
                                 target = action.target,
                                 replyText = action.replyText
                             )
+                            if (replyRes.isFailure) {
+                                ReplyEchoSuppressor.cancelRecord(echoRecordId)
+                            }
                             val feedback = if (replyRes.isSuccess) {
                                 "✅ [${action.target.appName}] ${action.target.senderTitle}에게 답장 전송 완료"
                             } else {

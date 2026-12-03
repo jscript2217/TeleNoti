@@ -20,6 +20,7 @@ import com.example.telegramalramrelay.domain.NotificationImageExtractor
 import com.example.telegramalramrelay.domain.NotificationReplyExtractor
 import com.example.telegramalramrelay.domain.NotificationTextExtractor
 import com.example.telegramalramrelay.domain.ReplyActionStore
+import com.example.telegramalramrelay.domain.ReplyEchoSuppressor
 import com.example.telegramalramrelay.domain.ReplyTarget
 import com.example.telegramalramrelay.domain.SmsMmsEnricher
 import com.example.telegramalramrelay.network.TelegramApi
@@ -125,6 +126,26 @@ class NotificationListenerServiceImpl : NotificationListenerService() {
             if (decision is FilterDecision.Reject) return
 
             val nowMillis = System.currentTimeMillis()
+            val suppressAsReplyEcho = extracted.isLatestMessageFromSelf ||
+                ReplyEchoSuppressor.shouldSuppress(
+                    notificationKey = notifKey,
+                    packageName = pkg,
+                    title = extracted.title,
+                    candidateText = candidateText,
+                    nowMillis = nowMillis
+                )
+            if (suppressAsReplyEcho) {
+                if (replyAction != null) {
+                    ReplyActionStore.refreshActionForNotificationKey(
+                        notificationKey = notifKey,
+                        actionIntent = replyAction.actionIntent,
+                        remoteInputs = replyAction.remoteInputs,
+                        nowMillis = nowMillis
+                    )
+                }
+                return
+            }
+
             val allowedByDedupe = deduplicator.shouldAllow(
                 packageName = pkg,
                 title = extracted.title,
@@ -190,6 +211,25 @@ class NotificationListenerServiceImpl : NotificationListenerService() {
                     "[이미지]"
                 } else {
                     enrichedText
+                }
+
+                if (finalText != candidateText &&
+                    ReplyEchoSuppressor.shouldSuppress(
+                        notificationKey = notifKey,
+                        packageName = pkg,
+                        title = extracted.title,
+                        candidateText = finalText,
+                        nowMillis = System.currentTimeMillis()
+                    )
+                ) {
+                    if (replyAction != null) {
+                        ReplyActionStore.refreshActionForNotificationKey(
+                            notificationKey = notifKey,
+                            actionIntent = replyAction.actionIntent,
+                            remoteInputs = replyAction.remoteInputs
+                        )
+                    }
+                    return@launch
                 }
 
                 val message = MessageFormatter.format(
@@ -258,7 +298,9 @@ class NotificationListenerServiceImpl : NotificationListenerService() {
                                                 notificationKey = notifKey,
                                                 actionIntent = replyAction.actionIntent,
                                                 remoteInputs = replyAction.remoteInputs,
-                                                createdAtMillis = System.currentTimeMillis()
+                                                createdAtMillis = System.currentTimeMillis(),
+                                                originalText = finalText,
+                                                rawNotificationText = candidateText
                                             )
                                         )
                                     }

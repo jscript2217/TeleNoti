@@ -9,7 +9,8 @@ import androidx.core.app.NotificationCompat
 
 data class ExtractedNotificationContent(
     val title: String,
-    val text: String
+    val text: String,
+    val isLatestMessageFromSelf: Boolean = false
 )
 
 object NotificationTextExtractor {
@@ -59,7 +60,7 @@ object NotificationTextExtractor {
         val subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
         val tickerText = notification.tickerText?.toString()
 
-        return extractBestContent(
+        val resolved = extractBestContent(
             packageName = packageName,
             title = title,
             bigTitle = bigTitle,
@@ -71,6 +72,15 @@ object NotificationTextExtractor {
             messagingMessages = messagingMessages,
             tickerText = tickerText
         )
+
+        val styleUser = style?.user
+        val lastPerson = style?.messages?.lastOrNull()?.person
+        val isLatestFromSelf = style != null &&
+            styleUser != null &&
+            lastPerson != null &&
+            isSameMessagingPerson(lastPerson, styleUser, resolved.title)
+
+        return resolved.copy(isLatestMessageFromSelf = isLatestFromSelf)
     }
 
     fun extractBestContent(
@@ -120,6 +130,33 @@ object NotificationTextExtractor {
             title = resolvedTitle,
             text = resolvedText
         )
+    }
+
+    private fun isSameMessagingPerson(
+        messagePerson: androidx.core.app.Person,
+        selfUser: androidx.core.app.Person,
+        conversationTitle: String
+    ): Boolean {
+        val msgKey = messagePerson.key?.trim()?.takeIf { it.isNotEmpty() }
+        val userKey = selfUser.key?.trim()?.takeIf { it.isNotEmpty() }
+        if (msgKey != null && userKey != null) {
+            return msgKey == userKey
+        }
+
+        val msgUri = messagePerson.uri?.trim()?.takeIf { it.isNotEmpty() }
+        val userUri = selfUser.uri?.trim()?.takeIf { it.isNotEmpty() }
+        if (msgUri != null && userUri != null) {
+            return msgUri == userUri
+        }
+
+        val msgName = messagePerson.name?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val userName = selfUser.name?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        if (msgName != null && userName != null) {
+            return msgName.equals(userName, ignoreCase = true) &&
+                !isSameSenderAsTitle(msgName, conversationTitle)
+        }
+
+        return false
     }
 
     internal fun isSameSenderAsTitle(sender: String, title: String): Boolean {
