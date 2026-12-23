@@ -25,6 +25,7 @@ import com.example.telegramalramrelay.domain.ReplyTarget
 import com.example.telegramalramrelay.domain.SmsMmsEnricher
 import com.example.telegramalramrelay.network.TelegramApi
 import com.example.telegramalramrelay.network.TelegramReplyPoller
+import com.example.telegramalramrelay.util.NotificationListenerRebinder
 import com.example.telegramalramrelay.worker.RetryDeliveryWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,18 +49,31 @@ class NotificationListenerServiceImpl : NotificationListenerService() {
     private val deduplicator = NotificationDeduplicator()
 
     companion object {
+        private val connectionLock = Any()
+
+        @Volatile
+        private var activeInstance: NotificationListenerServiceImpl? = null
+
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        _isConnected.value = true
+        synchronized(connectionLock) {
+            activeInstance = this
+            _isConnected.value = true
+        }
+        NotificationListenerRebinder.resetState()
         TelegramReplyPoller.syncState(applicationContext)
     }
 
     override fun onListenerDisconnected() {
-        _isConnected.value = false
+        synchronized(connectionLock) {
+            if (activeInstance === this) {
+                _isConnected.value = false
+            }
+        }
         super.onListenerDisconnected()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
@@ -69,13 +83,25 @@ class NotificationListenerServiceImpl : NotificationListenerService() {
     }
 
     override fun onDestroy() {
-        _isConnected.value = false
+        synchronized(connectionLock) {
+            if (activeInstance === this) {
+                activeInstance = null
+                _isConnected.value = false
+            }
+        }
         scope.cancel()
         super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
+        if (!_isConnected.value) {
+            synchronized(connectionLock) {
+                activeInstance = this
+                _isConnected.value = true
+            }
+            NotificationListenerRebinder.resetState()
+        }
         try {
             val pkg = sbn.packageName ?: return
             val repo = SettingsRepository.getInstance(applicationContext)

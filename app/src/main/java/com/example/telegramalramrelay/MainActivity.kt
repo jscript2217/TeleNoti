@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
                     if (event == Lifecycle.Event.ON_RESUME) {
                         viewModel.refreshSystemStatus()
                         viewModel.checkDailyReset()
+                        viewModel.ensureListenerConnectedIfNeeded()
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)

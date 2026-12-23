@@ -2,15 +2,12 @@ package com.example.telegramalramrelay.ui
 
 import android.Manifest
 import android.app.Application
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
-import android.provider.Settings
-import android.service.notification.NotificationListenerService
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -35,7 +32,9 @@ import com.example.telegramalramrelay.network.TelegramReplyPoller
 import com.example.telegramalramrelay.network.TelegramResult
 import com.example.telegramalramrelay.service.TeleNotiTileService
 import com.example.telegramalramrelay.util.DailyResetScheduler
+import com.example.telegramalramrelay.util.NotificationListenerRebinder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,15 +108,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repo.checkAndApplyDailyResetIfDue()
     }
 
-    fun rebindNotificationListener() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                NotificationListenerService.requestRebind(
-                    ComponentName(appCtx, NotificationListenerServiceImpl::class.java)
-                )
-            } catch (_: Exception) {}
+    fun ensureListenerConnectedIfNeeded() {
+        if (!NotificationListenerServiceImpl.isConnected.value && checkNotificationAccess()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                NotificationListenerRebinder.ensureComponentEnabled(appCtx)
+                NotificationListenerRebinder.attemptReconnect(appCtx, force = false)
+            }
         }
-        refreshSystemStatus()
+    }
+
+    fun rebindNotificationListener(
+        onResult: ((hasAccess: Boolean, connected: Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                NotificationListenerRebinder.ensureComponentEnabled(appCtx)
+                NotificationListenerRebinder.attemptReconnect(appCtx, force = true)
+            }
+
+            var elapsed = 0L
+            while (elapsed < 1_800L && !NotificationListenerServiceImpl.isConnected.value) {
+                delay(200L)
+                elapsed += 200L
+            }
+
+            refreshSystemStatus()
+            onResult?.invoke(
+                checkNotificationAccess(),
+                NotificationListenerServiceImpl.isConnected.value
+            )
+        }
     }
 
     fun refreshInstalledApps() {
@@ -513,15 +533,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun checkNotificationAccess(): Boolean {
-        return try {
-            val enabled = Settings.Secure.getString(
-                appCtx.contentResolver,
-                "enabled_notification_listeners"
-            ) ?: ""
-            enabled.contains(appCtx.packageName)
-        } catch (_: Exception) {
-            false
-        }
+        return NotificationListenerRebinder.hasNotificationAccess(appCtx)
     }
 
     private fun checkIgnoringBatteryOptimizations(): Boolean {

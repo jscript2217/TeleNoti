@@ -75,6 +75,7 @@ import com.example.telegramalramrelay.ui.theme.TeleAmberLight
 import com.example.telegramalramrelay.ui.theme.TeleGreen
 import com.example.telegramalramrelay.ui.theme.TeleGreenLight
 import com.example.telegramalramrelay.util.AppIconCache
+import com.example.telegramalramrelay.util.openNotificationListenerSettings
 import com.example.telegramalramrelay.worker.RetryDeliveryWorker
 import java.util.Calendar
 
@@ -110,6 +111,7 @@ fun HomeScreen(
     var showClearDialog by remember { mutableStateOf(false) }
     var showWizardDialog by remember { mutableStateOf(false) }
     var isSendingTest by remember { mutableStateOf(false) }
+    var isRebinding by remember { mutableStateOf(false) }
 
     if (showWizardDialog) {
         PermissionWizardDialog(
@@ -423,20 +425,51 @@ fun HomeScreen(
                                 }
                             )
                         }
-                        TextButton(
-                            onClick = {
-                                viewModel.rebindNotificationListener()
-                                Toast.makeText(context, "알림 리스너 재연결을 요청했습니다.", Toast.LENGTH_SHORT).show()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("재연결", fontSize = 12.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!listenerConnected && notifAccessEnabled) {
+                                TextButton(
+                                    onClick = { openNotificationListenerSettings(context) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("권한 화면", fontSize = 12.sp)
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (isRebinding) return@TextButton
+                                    isRebinding = true
+                                    viewModel.rebindNotificationListener { hasAccess, connected ->
+                                        isRebinding = false
+                                        val msg = when {
+                                            connected -> "알림 리스너가 다시 연결되었습니다!"
+                                            !hasAccess -> "알림 접근 권한이 꺼져 있습니다. 권한 화면에서 텔레노티를 허용해 주세요."
+                                            else -> "강제 재연결을 요청했습니다. 계속 대기 중이면 '권한 화면'에서 텔레노티를 껐다 다시 켜 주세요."
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            msg,
+                                            if (connected) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                enabled = !isRebinding,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                if (isRebinding) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("재연결", fontSize = 12.sp)
+                            }
                         }
                     }
 

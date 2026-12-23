@@ -3,6 +3,7 @@ package com.example.telegramalramrelay
 import android.app.Application
 import com.example.telegramalramrelay.data.SettingsRepository
 import com.example.telegramalramrelay.util.DailyResetScheduler
+import com.example.telegramalramrelay.util.NotificationListenerRebinder
 import java.io.PrintWriter
 import java.io.StringWriter
 
@@ -14,6 +15,7 @@ class App : Application() {
         val repo = SettingsRepository.getInstance(this)
         repo.checkAndApplyDailyResetIfDue()
         DailyResetScheduler.scheduleNextReset(this)
+        NotificationListenerRebinder.ensureComponentEnabled(this)
 
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, ex ->

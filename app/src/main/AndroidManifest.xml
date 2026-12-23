@@ -57,7 +57,7 @@
         <!-- Notification listener service registration so app appears in Notification Access settings -->
         <service
             android:name=".NotificationListenerServiceImpl"
-            android:exported="false"
+            android:exported="true"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

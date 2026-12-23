@@ -1,16 +1,13 @@
 package com.example.telegramalramrelay.service
 
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
-import android.service.notification.NotificationListenerService
 import android.util.Log
 import com.example.telegramalramrelay.AppKeepAliveService
-import com.example.telegramalramrelay.NotificationListenerServiceImpl
 import com.example.telegramalramrelay.data.SettingsRepository
 import com.example.telegramalramrelay.util.DailyResetScheduler
+import com.example.telegramalramrelay.util.NotificationListenerRebinder
 import com.example.telegramalramrelay.worker.RetryDeliveryWorker
 
 class BootReceiver : BroadcastReceiver() {
@@ -26,13 +23,8 @@ class BootReceiver : BroadcastReceiver() {
         repo.checkAndApplyDailyResetIfDue()
         DailyResetScheduler.scheduleNextReset(appCtx)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                NotificationListenerService.requestRebind(
-                    ComponentName(appCtx, NotificationListenerServiceImpl::class.java)
-                )
-            } catch (_: Exception) {}
-        }
+        NotificationListenerRebinder.ensureComponentEnabled(appCtx)
+        NotificationListenerRebinder.attemptReconnect(appCtx, force = false)
 
         if (repo.getPendingRetryItems().isNotEmpty()) {
             try {

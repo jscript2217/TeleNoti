@@ -32,8 +32,8 @@ android {
         applicationId = "com.example.telegramalramrelay"
         minSdk = 24
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.5.4"
+        versionCode = 12
+        versionName = "2.5.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

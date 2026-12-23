@@ -18,14 +18,18 @@ import com.example.telegramalramrelay.data.SettingsRepository
 import com.example.telegramalramrelay.data.TeleNotiSettings
 import com.example.telegramalramrelay.network.TelegramReplyPoller
 import com.example.telegramalramrelay.service.TeleNotiTileService
+import com.example.telegramalramrelay.util.NotificationListenerRebinder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -75,6 +79,7 @@ class AppKeepAliveService : Service() {
         createNotificationChannel()
         val repo = SettingsRepository.getInstance(applicationContext)
         promoteToForeground(repo.currentSettings(), NotificationListenerServiceImpl.isConnected.value)
+        NotificationListenerRebinder.ensureComponentEnabled(applicationContext)
         TelegramReplyPoller.syncState(applicationContext)
 
         serviceScope.launch {
@@ -85,6 +90,26 @@ class AppKeepAliveService : Service() {
                 settings to connected
             }.collect { (settings, connected) ->
                 updatePostedNotification(settings, connected)
+            }
+        }
+
+        serviceScope.launch {
+            NotificationListenerServiceImpl.isConnected.collectLatest { connected ->
+                if (connected) return@collectLatest
+                // Brief initial grace period on startup before nudging Android to rebind
+                delay(5_000L)
+                while (isActive && !NotificationListenerServiceImpl.isConnected.value) {
+                    val current = repo.currentSettings()
+                    if (current.forwardingEnabled &&
+                        NotificationListenerRebinder.hasNotificationAccess(applicationContext)
+                    ) {
+                        NotificationListenerRebinder.attemptReconnect(
+                            context = applicationContext,
+                            force = false
+                        )
+                    }
+                    delay(NotificationListenerRebinder.nextAutoDelayMs())
+                }
             }
         }
     }
