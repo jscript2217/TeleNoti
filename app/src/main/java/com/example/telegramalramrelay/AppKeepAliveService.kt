@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -88,26 +90,46 @@ class AppKeepAliveService : Service() {
                 NotificationListenerServiceImpl.isConnected
             ) { settings, connected ->
                 settings to connected
+            }.distinctUntilChanged { old, new ->
+                val oldS = old.first
+                val newS = new.first
+                old.second == new.second &&
+                    oldS.forwardingEnabled == newS.forwardingEnabled &&
+                    oldS.sentToday == newS.sentToday &&
+                    oldS.selectedPackages.size == newS.selectedPackages.size &&
+                    oldS.recentNotifications.firstOrNull()?.id == newS.recentNotifications.firstOrNull()?.id &&
+                    oldS.quietHours == newS.quietHours
             }.collect { (settings, connected) ->
                 updatePostedNotification(settings, connected)
             }
         }
 
         serviceScope.launch {
-            NotificationListenerServiceImpl.isConnected.collectLatest { connected ->
-                if (connected) return@collectLatest
-                // Brief initial grace period on startup before nudging Android to rebind
-                delay(5_000L)
-                while (isActive && !NotificationListenerServiceImpl.isConnected.value) {
-                    val current = repo.currentSettings()
-                    if (current.forwardingEnabled &&
-                        NotificationListenerRebinder.hasNotificationAccess(applicationContext)
+            combine(
+                NotificationListenerServiceImpl.isConnected,
+                repo.settings.map { it.forwardingEnabled }.distinctUntilChanged()
+            ) { connected, forwardingEnabled ->
+                connected to forwardingEnabled
+            }.distinctUntilChanged().collectLatest { (connected, forwardingEnabled) ->
+                if (connected || !forwardingEnabled) return@collectLatest
+                if (!NotificationListenerRebinder.hasNotificationAccess(applicationContext)) {
+                    return@collectLatest
+                }
+                delay(15_000L)
+                while (isActive &&
+                    !NotificationListenerServiceImpl.isConnected.value &&
+                    NotificationListenerRebinder.hasMoreAutoAttempts()
+                ) {
+                    if (!repo.currentSettings().forwardingEnabled ||
+                        !NotificationListenerRebinder.hasNotificationAccess(applicationContext)
                     ) {
-                        NotificationListenerRebinder.attemptReconnect(
-                            context = applicationContext,
-                            force = false
-                        )
+                        break
                     }
+                    NotificationListenerRebinder.attemptReconnect(
+                        context = applicationContext,
+                        force = false
+                    )
+                    if (!NotificationListenerRebinder.hasMoreAutoAttempts()) break
                     delay(NotificationListenerRebinder.nextAutoDelayMs())
                 }
             }

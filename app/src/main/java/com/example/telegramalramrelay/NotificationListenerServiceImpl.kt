@@ -104,10 +104,12 @@ class NotificationListenerServiceImpl : NotificationListenerService() {
         }
         try {
             val pkg = sbn.packageName ?: return
+            if (pkg == packageName) return
             val repo = SettingsRepository.getInstance(applicationContext)
             repo.recordObservedPackage(pkg)
-            repo.checkAndApplyDailyResetIfDue()
             val settings = repo.currentSettings()
+            if (!settings.forwardingEnabled || pkg !in settings.selectedPackages) return
+            repo.checkAndApplyDailyResetIfDue()
 
             val extracted = NotificationTextExtractor.extractFromNotification(
                 context = applicationContext,
@@ -329,6 +331,7 @@ class NotificationListenerServiceImpl : NotificationListenerService() {
                                                 rawNotificationText = candidateText
                                             )
                                         )
+                                        TelegramReplyPoller.notifyReplyActivity(applicationContext)
                                     }
                                     repo.updateLogStatus(
                                         id = logId,

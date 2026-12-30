@@ -392,7 +392,7 @@ object TelegramApi {
     suspend fun pollUpdates(
         botToken: String,
         offset: Long?,
-        timeoutSeconds: Int = 25
+        timeoutSeconds: Int = 50
     ): Pair<List<IncomingTelegramReply>, TelegramResult> = withContext(Dispatchers.IO) {
         val cleanToken = botToken.trim()
         if (!isValidBotToken(cleanToken)) {
@@ -423,7 +423,13 @@ object TelegramApi {
         }
 
         var conn: HttpURLConnection? = null
-        val handle = coroutineContext[Job]?.invokeOnCompletion { conn?.disconnect() }
+        var shouldDisconnect = false
+        val handle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                shouldDisconnect = true
+                conn?.disconnect()
+            }
+        }
         try {
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -438,18 +444,22 @@ object TelegramApi {
             }
             Pair(parseIncomingUpdates(body), parsedRes)
         } catch (e: IOException) {
+            shouldDisconnect = true
             Pair(
                 emptyList(),
                 TelegramResult(false, "네트워크 오류: ${e.message ?: "연결 실패"}", retryable = true)
             )
         } catch (e: Exception) {
+            shouldDisconnect = true
             Pair(
                 emptyList(),
                 TelegramResult(false, e.message ?: "업데이트 폴링 오류", retryable = false)
             )
         } finally {
             handle?.dispose()
-            conn?.disconnect()
+            if (shouldDisconnect) {
+                conn?.disconnect()
+            }
         }
     }
 

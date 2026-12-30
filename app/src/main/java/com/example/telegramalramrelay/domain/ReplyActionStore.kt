@@ -94,6 +94,12 @@ class ReplyActionRegistry(private val maxEntries: Int = 100) {
         }
     }
 
+    fun hasAnyTargets(): Boolean {
+        synchronized(lock) {
+            return mappings.isNotEmpty() || latestByNotificationKey.isNotEmpty()
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
             mappings.clear()
@@ -130,6 +136,8 @@ object ReplyActionStore {
             nowMillis = nowMillis
         )
     }
+
+    fun hasAnyTargets(): Boolean = registry.hasAnyTargets()
 
     fun registry(): ReplyActionRegistry = registry
 

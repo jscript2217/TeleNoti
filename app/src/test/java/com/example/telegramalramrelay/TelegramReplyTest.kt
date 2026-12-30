@@ -8,6 +8,7 @@ import com.example.telegramalramrelay.domain.ReplyRouteAction
 import com.example.telegramalramrelay.domain.ReplyTarget
 import com.example.telegramalramrelay.domain.TelegramReplyRouter
 import com.example.telegramalramrelay.network.IncomingTelegramReply
+import com.example.telegramalramrelay.network.ReplyPollingPolicy
 import com.example.telegramalramrelay.network.TelegramApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -392,5 +393,65 @@ class TelegramReplyTest {
         assertEquals(5_500L, updated2?.createdAtMillis)
         assertEquals("원본 메시지 본문", updated1?.originalText)
         assertEquals("원본 메시지 미리보기", updated1?.rawNotificationText)
+    }
+
+    @Test
+    fun replyActionRegistry_hasAnyTargetsReflectsRegistrationAndClear() {
+        val registry = ReplyActionRegistry()
+        assertFalse(registry.hasAnyTargets())
+
+        val target = ReplyTarget(
+            telegramChatId = "100",
+            packageName = "com.kakao.talk",
+            appName = "카카오톡",
+            senderTitle = "철수",
+            notificationKey = "room-1",
+            createdAtMillis = 1_000L
+        )
+        registry.register("100", listOf(10L), target)
+        assertTrue(registry.hasAnyTargets())
+
+        registry.clear()
+        assertFalse(registry.hasAnyTargets())
+    }
+
+    @Test
+    fun replyPollingPolicy_sleepsWhenEmptyOrIdleAndBacksOffOnErrors() {
+        val policy = ReplyPollingPolicy()
+        val base = 1_000_000L
+
+        // No reply targets or no recent activity -> zero polling
+        assertFalse(policy.plan(hasTargets = false, lastActivityMillis = base, nowMillis = base).shouldPoll)
+        assertFalse(policy.plan(hasTargets = true, lastActivityMillis = 0L, nowMillis = base).shouldPoll)
+
+        // Active window (< 20 min) -> 50s long-poll, 0ms post-poll delay
+        val active = policy.plan(hasTargets = true, lastActivityMillis = base, nowMillis = base + 5 * 60_000L)
+        assertTrue(active.shouldPoll)
+        assertEquals(50, active.timeoutSeconds)
+        assertEquals(0L, active.postPollDelayMs)
+
+        // Warm window (20 min .. 2 hr) -> 50s long-poll, 20s post-poll pause
+        val warm = policy.plan(hasTargets = true, lastActivityMillis = base, nowMillis = base + 30 * 60_000L)
+        assertTrue(warm.shouldPoll)
+        assertEquals(50, warm.timeoutSeconds)
+        assertEquals(20_000L, warm.postPollDelayMs)
+
+        // Idle (>= 2 hr) -> sleep cleanly
+        val idle = policy.plan(hasTargets = true, lastActivityMillis = base, nowMillis = base + 2 * 60 * 60_000L)
+        assertFalse(idle.shouldPoll)
+
+        // Error backoff checks (401/404, 409 conflict, general/network)
+        assertEquals(300_000L, policy.errorBackoffMs(401, 0))
+        assertEquals(300_000L, policy.errorBackoffMs(404, 0))
+        assertEquals(60_000L, policy.errorBackoffMs(409, 0))
+        assertEquals(120_000L, policy.errorBackoffMs(409, 1))
+        assertEquals(300_000L, policy.errorBackoffMs(409, 2))
+        assertEquals(300_000L, policy.errorBackoffMs(409, 10))
+        assertEquals(10_000L, policy.errorBackoffMs(0, 0))
+        assertEquals(30_000L, policy.errorBackoffMs(0, 1))
+        assertEquals(60_000L, policy.errorBackoffMs(0, 2))
+        assertEquals(180_000L, policy.errorBackoffMs(0, 3))
+        assertEquals(300_000L, policy.errorBackoffMs(0, 4))
+        assertEquals(300_000L, policy.errorBackoffMs(500, 99))
     }
 }

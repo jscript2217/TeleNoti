@@ -94,7 +94,6 @@ fun HomeScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val listenerConnected by viewModel.listenerConnected.collectAsStateWithLifecycle()
     val serviceRunning by viewModel.serviceRunning.collectAsStateWithLifecycle()
-    val replyPollingActive by viewModel.replyPollingActive.collectAsStateWithLifecycle()
     val postNotifGranted by viewModel.postNotificationsGranted.collectAsStateWithLifecycle()
     val notifAccessEnabled by viewModel.notificationAccessEnabled.collectAsStateWithLifecycle()
     val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
@@ -521,7 +520,7 @@ fun HomeScreen(
 
                     val badges = buildList {
                         if (defaultRecipients.size >= 2) add("동시 전송 ${defaultRecipients.size}명")
-                        if (settings.telegramReplyEnabled && replyPollingActive) add("양방향 답장")
+                        if (settings.telegramReplyEnabled && botConfigured) add("양방향 답장")
                         if (settings.incomingCallAlertEnabled && readPhoneStateGranted) add("수신 전화 알림")
                         if (settings.imageForwardingEnabled) add("이미지 전송")
                         if (settings.lmsEnrichmentEnabled && readSmsGranted) add("긴 문자(LMS/MMS) 보강")

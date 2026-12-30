@@ -16,10 +16,14 @@ enum class ReconnectAction {
 }
 
 class ListenerReconnectPolicy(
-    private val autoBackoffScheduleMs: LongArray = longArrayOf(5_000L, 15_000L, 60_000L, 300_000L),
-    private val minComponentToggleIntervalMs: Long = 30_000L,
+    private val autoBackoffScheduleMs: LongArray = longArrayOf(15_000L, 60_000L, 300_000L),
+    private val maxAutoAttempts: Int = 3,
     private val manualToggleDebounceMs: Long = 2_000L
 ) {
+    fun hasMoreAutoAttempts(consecutiveFailures: Int): Boolean {
+        return consecutiveFailures < maxAutoAttempts
+    }
+
     fun decideAction(
         isConnected: Boolean,
         hasAccess: Boolean,
@@ -43,6 +47,10 @@ class ListenerReconnectPolicy(
             }
         }
 
+        if (!hasMoreAutoAttempts(consecutiveFailures)) {
+            return ReconnectAction.NONE
+        }
+
         val requiredInterval = nextAutoDelayMs(consecutiveFailures)
         if (
             lastAttemptMillis > 0L &&
@@ -52,23 +60,11 @@ class ListenerReconnectPolicy(
             return ReconnectAction.NONE
         }
 
-        if (consecutiveFailures <= 0) {
-            return ReconnectAction.REQUEST_REBIND_ONLY
-        }
-
-        return if (
-            lastToggleMillis == 0L ||
-            nowMillis < lastToggleMillis ||
-            nowMillis - lastToggleMillis >= minComponentToggleIntervalMs
-        ) {
-            ReconnectAction.REQUEST_REBIND_AND_TOGGLE
-        } else {
-            ReconnectAction.REQUEST_REBIND_ONLY
-        }
+        return ReconnectAction.REQUEST_REBIND_ONLY
     }
 
     fun nextAutoDelayMs(consecutiveFailures: Int): Long {
-        if (autoBackoffScheduleMs.isEmpty()) return 5_000L
+        if (autoBackoffScheduleMs.isEmpty()) return 15_000L
         return autoBackoffScheduleMs[consecutiveFailures.coerceIn(0, autoBackoffScheduleMs.lastIndex)]
     }
 }
@@ -118,6 +114,12 @@ object NotificationListenerRebinder {
             consecutiveFailures = 0
             lastAttemptMillis = 0L
             lastToggleMillis = 0L
+        }
+    }
+
+    fun hasMoreAutoAttempts(): Boolean {
+        synchronized(lock) {
+            return policy.hasMoreAutoAttempts(consecutiveFailures)
         }
     }
 

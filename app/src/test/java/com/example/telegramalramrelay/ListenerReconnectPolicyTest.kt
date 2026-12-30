@@ -3,6 +3,8 @@ package com.example.telegramalramrelay
 import com.example.telegramalramrelay.util.ListenerReconnectPolicy
 import com.example.telegramalramrelay.util.ReconnectAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ListenerReconnectPolicyTest {
@@ -50,10 +52,16 @@ class ListenerReconnectPolicyTest {
     }
 
     @Test
-    fun decideAction_firstAutoAttemptRequestsRebindOnlyAndSecondEscalatesToToggle() {
+    fun decideAction_autoModeOnlyRequestsRebindAndStopsAfterMaxAttempts() {
         val policy = ListenerReconnectPolicy()
 
-        // First automatic attempt -> REQUEST_REBIND_ONLY
+        assertTrue(policy.hasMoreAutoAttempts(0))
+        assertTrue(policy.hasMoreAutoAttempts(1))
+        assertTrue(policy.hasMoreAutoAttempts(2))
+        assertFalse(policy.hasMoreAutoAttempts(3))
+        assertFalse(policy.hasMoreAutoAttempts(10))
+
+        // Attempt 1 (failures = 0) -> REQUEST_REBIND_ONLY (never component toggle)
         assertEquals(
             ReconnectAction.REQUEST_REBIND_ONLY,
             policy.decideAction(
@@ -67,45 +75,59 @@ class ListenerReconnectPolicyTest {
             )
         )
 
-        // Too soon after first failure (required backoff = 15_000L) -> NONE
+        // Too soon after attempt 1 (required backoff for failures=1 is 60_000L) -> NONE
         assertEquals(
             ReconnectAction.NONE,
             policy.decideAction(
                 isConnected = false,
                 hasAccess = true,
                 force = false,
-                nowMillis = 20_000L,
+                nowMillis = 50_000L,
                 lastAttemptMillis = 10_000L,
                 lastToggleMillis = 0L,
                 consecutiveFailures = 1
             )
         )
 
-        // After 15s backoff expires -> escalates to REQUEST_REBIND_AND_TOGGLE
-        assertEquals(
-            ReconnectAction.REQUEST_REBIND_AND_TOGGLE,
-            policy.decideAction(
-                isConnected = false,
-                hasAccess = true,
-                force = false,
-                nowMillis = 25_000L,
-                lastAttemptMillis = 10_000L,
-                lastToggleMillis = 0L,
-                consecutiveFailures = 1
-            )
-        )
-
-        // If toggle happened < 30s ago, subsequent auto attempt downgrades to REQUEST_REBIND_ONLY
+        // Attempt 2 after 60s -> STILL REQUEST_REBIND_ONLY
         assertEquals(
             ReconnectAction.REQUEST_REBIND_ONLY,
             policy.decideAction(
                 isConnected = false,
                 hasAccess = true,
                 force = false,
-                nowMillis = 45_000L,
-                lastAttemptMillis = 25_000L,
-                lastToggleMillis = 25_000L,
+                nowMillis = 70_000L,
+                lastAttemptMillis = 10_000L,
+                lastToggleMillis = 0L,
                 consecutiveFailures = 1
+            )
+        )
+
+        // Attempt 3 after 300s -> STILL REQUEST_REBIND_ONLY
+        assertEquals(
+            ReconnectAction.REQUEST_REBIND_ONLY,
+            policy.decideAction(
+                isConnected = false,
+                hasAccess = true,
+                force = false,
+                nowMillis = 370_000L,
+                lastAttemptMillis = 70_000L,
+                lastToggleMillis = 0L,
+                consecutiveFailures = 2
+            )
+        )
+
+        // After maxAutoAttempts (3) -> NONE even after waiting long time
+        assertEquals(
+            ReconnectAction.NONE,
+            policy.decideAction(
+                isConnected = false,
+                hasAccess = true,
+                force = false,
+                nowMillis = 10_000_000L,
+                lastAttemptMillis = 370_000L,
+                lastToggleMillis = 0L,
+                consecutiveFailures = 3
             )
         )
     }
@@ -114,7 +136,7 @@ class ListenerReconnectPolicyTest {
     fun decideAction_manualForceTogglesWithDebounce() {
         val policy = ListenerReconnectPolicy(manualToggleDebounceMs = 2_000L)
 
-        // First manual force -> toggles component immediately
+        // First manual force -> toggles component immediately even after max auto attempts
         assertEquals(
             ReconnectAction.REQUEST_REBIND_AND_TOGGLE,
             policy.decideAction(
@@ -124,7 +146,7 @@ class ListenerReconnectPolicyTest {
                 nowMillis = 10_000L,
                 lastAttemptMillis = 9_000L,
                 lastToggleMillis = 0L,
-                consecutiveFailures = 1
+                consecutiveFailures = 3
             )
         )
 
@@ -138,7 +160,7 @@ class ListenerReconnectPolicyTest {
                 nowMillis = 11_500L,
                 lastAttemptMillis = 10_000L,
                 lastToggleMillis = 10_000L,
-                consecutiveFailures = 2
+                consecutiveFailures = 4
             )
         )
 
@@ -152,7 +174,7 @@ class ListenerReconnectPolicyTest {
                 nowMillis = 12_000L,
                 lastAttemptMillis = 11_500L,
                 lastToggleMillis = 10_000L,
-                consecutiveFailures = 3
+                consecutiveFailures = 5
             )
         )
     }
@@ -161,11 +183,10 @@ class ListenerReconnectPolicyTest {
     fun nextAutoDelayMs_followsBackoffScheduleAndClamps() {
         val policy = ListenerReconnectPolicy()
 
-        assertEquals(5_000L, policy.nextAutoDelayMs(-1))
-        assertEquals(5_000L, policy.nextAutoDelayMs(0))
-        assertEquals(15_000L, policy.nextAutoDelayMs(1))
-        assertEquals(60_000L, policy.nextAutoDelayMs(2))
-        assertEquals(300_000L, policy.nextAutoDelayMs(3))
+        assertEquals(15_000L, policy.nextAutoDelayMs(-1))
+        assertEquals(15_000L, policy.nextAutoDelayMs(0))
+        assertEquals(60_000L, policy.nextAutoDelayMs(1))
+        assertEquals(300_000L, policy.nextAutoDelayMs(2))
         assertEquals(300_000L, policy.nextAutoDelayMs(10))
     }
 }

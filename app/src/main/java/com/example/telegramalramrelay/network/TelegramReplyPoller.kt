@@ -1,6 +1,8 @@
 package com.example.telegramalramrelay.network
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.example.telegramalramrelay.data.SettingsRepository
 import com.example.telegramalramrelay.domain.NotificationReplyExtractor
 import com.example.telegramalramrelay.domain.ReplyActionStore
@@ -21,16 +23,73 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+data class ReplyPollPlan(
+    val shouldPoll: Boolean,
+    val timeoutSeconds: Int = 50,
+    val postPollDelayMs: Long = 0L
+)
+
+class ReplyPollingPolicy(
+    private val activeWindowMs: Long = 20 * 60_000L,
+    private val idleSleepWindowMs: Long = 2 * 60 * 60_000L,
+    private val activeTimeoutSeconds: Int = 50,
+    private val warmTimeoutSeconds: Int = 50,
+    private val warmPostPollDelayMs: Long = 20_000L
+) {
+    private val conflictBackoffMs = longArrayOf(60_000L, 120_000L, 300_000L)
+    private val generalErrorBackoffMs = longArrayOf(10_000L, 30_000L, 60_000L, 180_000L, 300_000L)
+
+    fun plan(
+        hasTargets: Boolean,
+        lastActivityMillis: Long,
+        nowMillis: Long
+    ): ReplyPollPlan {
+        if (!hasTargets || lastActivityMillis <= 0L) {
+            return ReplyPollPlan(shouldPoll = false)
+        }
+        val idleMs = (nowMillis - lastActivityMillis).coerceAtLeast(0L)
+        return when {
+            idleMs < activeWindowMs -> ReplyPollPlan(
+                shouldPoll = true,
+                timeoutSeconds = activeTimeoutSeconds,
+                postPollDelayMs = 0L
+            )
+            idleMs < idleSleepWindowMs -> ReplyPollPlan(
+                shouldPoll = true,
+                timeoutSeconds = warmTimeoutSeconds,
+                postPollDelayMs = warmPostPollDelayMs
+            )
+            else -> ReplyPollPlan(shouldPoll = false)
+        }
+    }
+
+    fun errorBackoffMs(httpCode: Int, errorStreak: Int): Long {
+        return when (httpCode) {
+            401, 404 -> 300_000L
+            409 -> conflictBackoffMs[errorStreak.coerceIn(0, conflictBackoffMs.lastIndex)]
+            else -> generalErrorBackoffMs[errorStreak.coerceIn(0, generalErrorBackoffMs.lastIndex)]
+        }
+    }
+}
+
 object TelegramReplyPoller {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
-    private val backoffMillis = longArrayOf(3000L, 6000L, 15000L, 30000L)
+    private val policy = ReplyPollingPolicy()
+
+    @Volatile
+    private var lastActivityMillis: Long = 0L
 
     private var pollingJob: Job? = null
     private var activeBotToken: String? = null
 
     private val _isPolling = MutableStateFlow(false)
     val isPolling: StateFlow<Boolean> = _isPolling.asStateFlow()
+
+    fun notifyReplyActivity(context: Context) {
+        lastActivityMillis = System.currentTimeMillis()
+        syncState(context)
+    }
 
     fun syncState(context: Context) {
         val appCtx = context.applicationContext
@@ -70,9 +129,15 @@ object TelegramReplyPoller {
             val repo = SettingsRepository.getInstance(appCtx)
             val settings = repo.currentSettings()
             val cleanToken = settings.botToken.trim()
+            val pollPlan = policy.plan(
+                hasTargets = ReplyActionStore.hasAnyTargets(),
+                lastActivityMillis = lastActivityMillis,
+                nowMillis = System.currentTimeMillis()
+            )
             val shouldRun = settings.telegramReplyEnabled &&
                 TelegramApi.isValidBotToken(cleanToken) &&
-                repo.getAuthorizedChatIds().isNotEmpty()
+                repo.getAuthorizedChatIds().isNotEmpty() &&
+                pollPlan.shouldPoll
 
             if (!shouldRun) {
                 pollingJob?.cancelAndJoin()
@@ -111,6 +176,20 @@ object TelegramReplyPoller {
                     break
                 }
 
+                val pollPlan = policy.plan(
+                    hasTargets = ReplyActionStore.hasAnyTargets(),
+                    lastActivityMillis = lastActivityMillis,
+                    nowMillis = System.currentTimeMillis()
+                )
+                if (!pollPlan.shouldPoll) {
+                    break
+                }
+
+                if (!isNetworkAvailable(appCtx)) {
+                    delay(60_000L)
+                    continue
+                }
+
                 val cleanToken = settings.botToken.trim()
                 var lastUpdateId = repo.getLastTelegramUpdateId()
 
@@ -118,7 +197,7 @@ object TelegramReplyPoller {
                 if (lastUpdateId == 0L) {
                     val (latestId, initResult) = TelegramApi.fetchLatestUpdateId(cleanToken)
                     if (!initResult.success) {
-                        val waitMs = backoffMillis[errorStreak.coerceAtMost(backoffMillis.lastIndex)]
+                        val waitMs = policy.errorBackoffMs(initResult.httpCode, errorStreak)
                         errorStreak++
                         delay(waitMs)
                         continue
@@ -131,21 +210,20 @@ object TelegramReplyPoller {
                 val (updates, pollResult) = TelegramApi.pollUpdates(
                     botToken = cleanToken,
                     offset = lastUpdateId + 1L,
-                    timeoutSeconds = 25
+                    timeoutSeconds = pollPlan.timeoutSeconds
                 )
 
                 if (!pollResult.success) {
-                    val waitMs = when (pollResult.httpCode) {
-                        401, 404 -> 30000L
-                        409 -> 5000L
-                        else -> backoffMillis[errorStreak.coerceAtMost(backoffMillis.lastIndex)]
-                    }
+                    val waitMs = policy.errorBackoffMs(pollResult.httpCode, errorStreak)
                     errorStreak++
                     delay(waitMs)
                     continue
                 }
 
                 errorStreak = 0
+                if (updates.isNotEmpty()) {
+                    lastActivityMillis = System.currentTimeMillis()
+                }
                 for (incoming in updates) {
                     if (incoming.updateId > lastUpdateId) {
                         lastUpdateId = incoming.updateId
@@ -200,9 +278,25 @@ object TelegramReplyPoller {
                         }
                     }
                 }
+
+                if (updates.isEmpty() && pollPlan.postPollDelayMs > 0L) {
+                    delay(pollPlan.postPollDelayMs)
+                }
             }
         } finally {
             _isPolling.value = false
+        }
+    }
+
+    private fun isNetworkAvailable(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
         }
     }
 }
